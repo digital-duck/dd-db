@@ -82,9 +82,11 @@ class DuckDB(BaseDB):
         if verb in ("SELECT", "WITH", "SHOW", "DESCRIBE", "EXPLAIN", "PRAGMA"):
             return result.df()
         else:
-            # DuckDB commits automatically; return rows_affected
-            rows = result.rowcount if hasattr(result, "rowcount") else 0
-            return pd.DataFrame({"rows_affected": [rows]})
+            # DuckDB returns affected-row count as fetchall() → [(n,)]
+            # (.rowcount is always -1 in DuckDB Python ≤ 1.x)
+            fetched = result.fetchall()
+            affected = fetched[0][0] if fetched else 0
+            return pd.DataFrame({"rows_affected": [affected]})
 
     def list_tables(self, schema: Optional[str] = None) -> List[str]:
         conn = self._ensure_connected()
