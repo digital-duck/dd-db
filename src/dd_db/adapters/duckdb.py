@@ -73,8 +73,11 @@ class DuckDB(BaseDB):
         params: Optional[Dict[str, Any]] = None,
     ) -> pd.DataFrame:
         conn = self._ensure_connected()
-        # DuckDB accepts a list for positional params or a dict for named params
-        result = conn.execute(sql, list(params.values()) if params else [])
+        # DuckDB: pass dict directly for $name style; no params → no second arg
+        if params:
+            result = conn.execute(sql, params)
+        else:
+            result = conn.execute(sql)
         verb = sql.strip().upper().split()[0]
         if verb in ("SELECT", "WITH", "SHOW", "DESCRIBE", "EXPLAIN", "PRAGMA"):
             return result.df()

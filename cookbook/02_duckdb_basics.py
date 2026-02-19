@@ -37,21 +37,17 @@ with DuckDB() as db:
         )
     """)
 
-    rows = [
-        (1, "North", "Widget A", 1200.0, "2024-01-15"),
-        (2, "South", "Widget B", 850.0,  "2024-01-20"),
-        (3, "North", "Widget A", 1350.0, "2024-02-05"),
-        (4, "East",  "Widget C", 920.0,  "2024-02-10"),
-        (5, "South", "Widget A", 1100.0, "2024-02-18"),
-        (6, "North", "Widget B", 780.0,  "2024-03-01"),
-        (7, "East",  "Widget A", 1450.0, "2024-03-12"),
-        (8, "West",  "Widget C", 600.0,  "2024-03-22"),
-    ]
-    for r in rows:
-        db.run_query(
-            "INSERT INTO sales VALUES (?, ?, ?, ?, ?)",
-            params=r,
-        )
+    db.run_query("""
+        INSERT INTO sales VALUES
+            (1, 'North', 'Widget A', 1200.0, '2024-01-15'),
+            (2, 'South', 'Widget B',  850.0, '2024-01-20'),
+            (3, 'North', 'Widget A', 1350.0, '2024-02-05'),
+            (4, 'East',  'Widget C',  920.0, '2024-02-10'),
+            (5, 'South', 'Widget A', 1100.0, '2024-02-18'),
+            (6, 'North', 'Widget B',  780.0, '2024-03-01'),
+            (7, 'East',  'Widget A', 1450.0, '2024-03-12'),
+            (8, 'West',  'Widget C',  600.0, '2024-03-22')
+    """)
 
     print("Tables:", db.list_tables())
 
@@ -61,6 +57,16 @@ with DuckDB() as db:
     print("\n=== 3. SELECT all ===")
     df = db.run_query("SELECT * FROM sales ORDER BY sale_date")
     print(df.to_string(index=False))
+
+    # ------------------------------------------------------------------
+    # 3b. Parameterised query — DuckDB uses $name style
+    # ------------------------------------------------------------------
+    print("\n=== 3b. Parameterised SELECT ===")
+    filtered = db.run_query(
+        "SELECT * FROM sales WHERE region = $region AND amount > $min_amount",
+        params={"region": "North", "min_amount": 1000.0},
+    )
+    print(filtered)
 
     # ------------------------------------------------------------------
     # 4. Aggregation — DuckDB is optimised for this
