@@ -26,10 +26,9 @@ Every `run_query()` call returns a `pd.DataFrame`, even for DML statements (whic
 
 All adapters accept `params` as a `dict[str, Any]`. Internally, each adapter translates to its native style:
 - SQLite / Oracle / Postgres: `:name`
-- MySQL: `%(name)s`
+- MySQL / Snowflake: `%(name)s`
+- DuckDB: `$name` (dict passed directly to `conn.execute`)
 - MSSQL: `?` (positional, values extracted from dict in SQL order)
-- DuckDB: `?` (positional, extracted from dict)
-- Snowflake: `%(name)s`
 - BigQuery: `@name`
 
 **Why?** Named params prevent SQL injection and are self-documenting at the call site. The dict interface is consistent across all adapters regardless of the native driver style.

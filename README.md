@@ -99,6 +99,8 @@ from dd_db import TableSchema, ColumnInfo, QueryResult, ConnectionInfo
 
 ### DuckDB analytics
 
+DuckDB uses `$name` for named parameters (not `:name`):
+
 ```python
 from dd_db import DuckDB
 
@@ -110,6 +112,12 @@ with DuckDB() as db:
         ORDER BY total DESC
     """)
     print(df)
+
+    # Parameterised — DuckDB uses $name style
+    row = db.run_query(
+        "SELECT * FROM sales WHERE region = $region AND amount > $min",
+        params={"region": "North", "min": 1000.0},
+    )
 ```
 
 ### PostgreSQL
@@ -132,6 +140,22 @@ with SnowflakeDB(account="xy12345", user="me", password="pw",
                  warehouse="COMPUTE_WH") as db:
     df = db.run_query("SELECT TOP 100 * FROM my_table")
 ```
+
+## Parameter style by adapter
+
+Each adapter translates `params` dict to its driver's native style:
+
+| Adapter | SQL placeholder | Example |
+|---------|----------------|---------|
+| SQLiteDB | `:name` | `WHERE id = :id` |
+| PostgresDB | `:name` | `WHERE id = :id` |
+| DuckDB | `$name` | `WHERE id = $id` |
+| MySQLDB | `%(name)s` | `WHERE id = %(id)s` |
+| SnowflakeDB | `%(name)s` | `WHERE id = %(id)s` |
+| BigQueryDB | `@name` | `WHERE id = @id` |
+| MSSQLDB | `?` (positional) | `WHERE id = ?` |
+| OracleDB | `:name` | `WHERE id = :id` |
+| ClickHouseDB | `{name:type}` | `WHERE id = {id:Int32}` |
 
 ## Cookbooks
 
