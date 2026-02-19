@@ -40,7 +40,7 @@ Models
 - :class:`ConnectionInfo`— human-readable connection summary (no passwords)
 """
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 from dd_db.base import BaseDB
 from dd_db.models import ColumnInfo, ConnectionInfo, QueryResult, TableSchema
