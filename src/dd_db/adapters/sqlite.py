@@ -49,7 +49,9 @@ class SQLiteDB(BaseDB):
     # ------------------------------------------------------------------ #
 
     def connect(self) -> None:
-        self._conn = sqlite3.connect(self.database, timeout=self.timeout)
+        self._conn = sqlite3.connect(
+            self.database, timeout=self.timeout, check_same_thread=False
+        )
         self._conn.row_factory = sqlite3.Row
 
     def disconnect(self) -> None:
