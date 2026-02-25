@@ -1,7 +1,10 @@
 """
 Tests for SQLiteDB adapter — no external dependencies required.
-Uses :memory: so tests are fast and self-contained.
+Uses a temporary file-based database so state persists across per-call
+connections (the adapter opens/closes a fresh connection per method call).
 """
+
+import threading
 
 import pytest
 import pandas as pd
@@ -10,21 +13,22 @@ from dd_db import SQLiteDB, TableSchema, QueryResult
 
 
 @pytest.fixture
-def db():
-    """Fresh in-memory SQLite database for each test."""
-    with SQLiteDB(":memory:") as db:
-        db.run_query("""
-            CREATE TABLE employees (
-                id      INTEGER PRIMARY KEY,
-                name    TEXT NOT NULL,
-                dept    TEXT,
-                salary  REAL
-            )
-        """)
-        db.run_query("INSERT INTO employees VALUES (1, 'Alice', 'Engineering', 95000)")
-        db.run_query("INSERT INTO employees VALUES (2, 'Bob',   'Marketing',   72000)")
-        db.run_query("INSERT INTO employees VALUES (3, 'Carol', 'Engineering', 105000)")
-        yield db
+def db(tmp_path):
+    """File-based SQLite database for each test (auto-cleaned by pytest)."""
+    db_file = str(tmp_path / "test.db")
+    db = SQLiteDB(db_file)
+    db.run_query("""
+        CREATE TABLE employees (
+            id      INTEGER PRIMARY KEY,
+            name    TEXT NOT NULL,
+            dept    TEXT,
+            salary  REAL
+        )
+    """)
+    db.run_query("INSERT INTO employees VALUES (1, 'Alice', 'Engineering', 95000)")
+    db.run_query("INSERT INTO employees VALUES (2, 'Bob',   'Marketing',   72000)")
+    db.run_query("INSERT INTO employees VALUES (3, 'Carol', 'Engineering', 105000)")
+    yield db
 
 
 # ------------------------------------------------------------------ #
@@ -38,7 +42,7 @@ def test_connection(db):
 def test_connection_info(db):
     info = db.connection_info()
     assert info.adapter == "SQLite"
-    assert info.database == ":memory:"
+    assert "test.db" in info.database
 
 
 def test_repr(db):
@@ -151,20 +155,24 @@ def test_timed_query_error(db):
 
 
 # ------------------------------------------------------------------ #
-# Context manager                                                       #
+# Context manager (connect/disconnect are no-ops for per-call)         #
 # ------------------------------------------------------------------ #
 
-def test_context_manager_auto_connects():
-    with SQLiteDB(":memory:") as db:
+def test_context_manager_auto_connects(tmp_path):
+    db_file = str(tmp_path / "ctx.db")
+    with SQLiteDB(db_file) as db:
         assert db.test_connection() is True
 
 
-def test_context_manager_disconnects():
-    db = SQLiteDB(":memory:")
+def test_context_manager_works(tmp_path):
+    db_file = str(tmp_path / "ctx2.db")
+    db = SQLiteDB(db_file)
     with db:
         db.run_query("CREATE TABLE t (x INT)")
-    # After __exit__, _conn should be None
-    assert db._conn is None
+        db.run_query("INSERT INTO t VALUES (1)")
+    # After __exit__, per-call adapter still works (no persistent state)
+    df = db.run_query("SELECT * FROM t")
+    assert len(df) == 1
 
 
 # ------------------------------------------------------------------ #
@@ -176,3 +184,75 @@ def test_multiple_tables(db):
     tables = db.list_tables()
     assert "employees" in tables
     assert "projects" in tables
+
+
+# ------------------------------------------------------------------ #
+# Thread safety                                                         #
+# ------------------------------------------------------------------ #
+
+def test_concurrent_reads(db):
+    """Multiple threads can read from the same SQLiteDB instance."""
+    results = {}
+    errors = []
+
+    def read_employees(thread_id):
+        try:
+            df = db.run_query("SELECT * FROM employees")
+            results[thread_id] = len(df)
+        except Exception as exc:
+            errors.append((thread_id, exc))
+
+    threads = [threading.Thread(target=read_employees, args=(i,)) for i in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, f"Thread errors: {errors}"
+    assert all(v == 3 for v in results.values())
+
+
+def test_concurrent_reads_and_writes(db):
+    """Threads can read and write without thread-affinity errors."""
+    errors = []
+
+    def writer(thread_id):
+        try:
+            db.run_query(
+                f"INSERT INTO employees VALUES ({100 + thread_id}, 'T{thread_id}', 'Test', 50000)"
+            )
+        except Exception as exc:
+            errors.append(("write", thread_id, exc))
+
+    def reader(thread_id):
+        try:
+            db.run_query("SELECT * FROM employees")
+        except Exception as exc:
+            errors.append(("read", thread_id, exc))
+
+    threads = []
+    for i in range(5):
+        threads.append(threading.Thread(target=writer, args=(i,)))
+        threads.append(threading.Thread(target=reader, args=(i,)))
+
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, f"Thread errors: {errors}"
+    # All 5 inserts should have succeeded
+    df = db.run_query("SELECT * FROM employees")
+    assert len(df) == 8  # 3 original + 5 inserted
+
+
+# ------------------------------------------------------------------ #
+# In-memory database (single-call scope)                                #
+# ------------------------------------------------------------------ #
+
+def test_in_memory_single_call():
+    """In-memory DB works for single self-contained calls."""
+    db = SQLiteDB(":memory:")
+    # Each call gets a fresh empty DB, so DDL + query must be one call
+    # For multi-step workflows use a file-based DB
+    assert db.test_connection() is True

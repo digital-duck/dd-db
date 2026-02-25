@@ -3,6 +3,10 @@ SQLite adapter for dd-db.
 
 No extra dependencies — uses Python's stdlib sqlite3.
 
+Uses **per-call connections** (open → execute → close) following the
+data-copilot ``DBConn`` pattern.  This is inherently thread-safe because
+no connection object is ever shared across threads.
+
 Parameterised query style: named placeholders  ``':name'``
 or positional ``'?'`` (both supported by sqlite3).
 
@@ -20,7 +24,6 @@ Example::
 """
 
 import sqlite3
-import time
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -29,9 +32,37 @@ from dd_db.base import BaseDB
 from dd_db.models import ColumnInfo, ConnectionInfo, TableSchema
 
 
+class _SQLiteConn:
+    """Context manager that creates a fresh SQLite connection per use.
+
+    Each ``with`` block gets its own connection, avoiding the
+    thread-affinity errors that occur when a persistent connection is
+    shared across worker threads (e.g. in Streamlit).
+    """
+
+    def __init__(self, database: str, timeout: float) -> None:
+        self.database = database
+        self.timeout = timeout
+        self.conn: Optional[sqlite3.Connection] = None
+
+    def __enter__(self) -> sqlite3.Connection:
+        self.conn = sqlite3.connect(self.database, timeout=self.timeout)
+        self.conn.row_factory = sqlite3.Row
+        return self.conn
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        if self.conn:
+            self.conn.close()
+            self.conn = None
+
+
 class SQLiteDB(BaseDB):
     """
-    SQLite adapter.
+    SQLite adapter with per-call connections.
+
+    Every public method opens and closes its own ``sqlite3.Connection``,
+    so instances are safe to share across threads and safe to cache with
+    ``@st.cache_resource`` in Streamlit.
 
     Args:
         database: Path to the ``.db`` file, or ``":memory:"`` for an
@@ -42,83 +73,83 @@ class SQLiteDB(BaseDB):
     def __init__(self, database: str = ":memory:", timeout: float = 5.0) -> None:
         self.database = database
         self.timeout = timeout
-        self._conn: Optional[sqlite3.Connection] = None
+
+    # ------------------------------------------------------------------ #
+    # Internal helper                                                       #
+    # ------------------------------------------------------------------ #
+
+    def _conn(self) -> _SQLiteConn:
+        """Return a context manager for a fresh connection."""
+        return _SQLiteConn(self.database, self.timeout)
 
     # ------------------------------------------------------------------ #
     # BaseDB interface                                                      #
     # ------------------------------------------------------------------ #
 
     def connect(self) -> None:
-        self._conn = sqlite3.connect(
-            self.database, timeout=self.timeout, check_same_thread=False
-        )
-        self._conn.row_factory = sqlite3.Row
+        # No-op: connections are created per call.
+        pass
 
     def disconnect(self) -> None:
-        if self._conn:
-            self._conn.close()
-            self._conn = None
-
-    def _ensure_connected(self) -> sqlite3.Connection:
-        if self._conn is None:
-            self.connect()
-        return self._conn  # type: ignore[return-value]
+        # No-op: nothing to close (connections close after each call).
+        pass
 
     def run_query(
         self,
         sql: str,
         params: Optional[Dict[str, Any]] = None,
     ) -> pd.DataFrame:
-        conn = self._ensure_connected()
-        cursor = conn.cursor()
-        try:
-            cursor.execute(sql, params or {})
-            verb = sql.strip().upper().split()[0]
-            if verb == "SELECT" or verb == "WITH":
-                rows = cursor.fetchall()
-                if not rows:
-                    # Preserve column names even for empty result sets
-                    cols = [d[0] for d in cursor.description] if cursor.description else []
-                    return pd.DataFrame(columns=cols)
-                return pd.DataFrame([dict(r) for r in rows])
-            else:
-                conn.commit()
-                return pd.DataFrame({"rows_affected": [cursor.rowcount]})
-        finally:
-            cursor.close()
+        with self._conn() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(sql, params or {})
+                verb = sql.strip().upper().split()[0]
+                if verb in ("SELECT", "WITH", "PRAGMA"):
+                    rows = cursor.fetchall()
+                    if not rows:
+                        cols = [d[0] for d in cursor.description] if cursor.description else []
+                        return pd.DataFrame(columns=cols)
+                    return pd.DataFrame([dict(r) for r in rows])
+                else:
+                    conn.commit()
+                    return pd.DataFrame({"rows_affected": [cursor.rowcount]})
+            finally:
+                cursor.close()
 
     def list_tables(self, schema: Optional[str] = None) -> List[str]:
-        conn = self._ensure_connected()
-        sql = "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-        cursor = conn.execute(sql)
-        return [row[0] for row in cursor.fetchall()]
+        with self._conn() as conn:
+            cursor = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+            )
+            return [row[0] for row in cursor.fetchall()]
 
     def get_schema(
         self,
         table_name: str,
         schema: Optional[str] = None,
     ) -> TableSchema:
-        conn = self._ensure_connected()
-        cursor = conn.execute(f"PRAGMA table_info({table_name})")
-        rows = cursor.fetchall()
-        if not rows:
-            raise ValueError(f"Table '{table_name}' not found.")
-        columns = [
-            ColumnInfo(
-                name=r["name"],
-                data_type=r["type"] or "TEXT",
-                nullable=not r["notnull"],
-                default=r["dflt_value"],
-                primary_key=bool(r["pk"]),
-            )
-            for r in rows
-        ]
-        # Try to get row count
-        try:
-            count_row = conn.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()
-            row_count = count_row[0] if count_row else None
-        except Exception:
-            row_count = None
+        with self._conn() as conn:
+            cursor = conn.execute(f"PRAGMA table_info({table_name})")
+            rows = cursor.fetchall()
+            if not rows:
+                raise ValueError(f"Table '{table_name}' not found.")
+            columns = [
+                ColumnInfo(
+                    name=r["name"],
+                    data_type=r["type"] or "TEXT",
+                    nullable=not r["notnull"],
+                    default=r["dflt_value"],
+                    primary_key=bool(r["pk"]),
+                )
+                for r in rows
+            ]
+            try:
+                count_row = conn.execute(
+                    f"SELECT COUNT(*) FROM {table_name}"
+                ).fetchone()
+                row_count = count_row[0] if count_row else None
+            except Exception:
+                row_count = None
 
         return TableSchema(
             table_name=table_name,
@@ -129,8 +160,8 @@ class SQLiteDB(BaseDB):
 
     def test_connection(self) -> bool:
         try:
-            conn = self._ensure_connected()
-            conn.execute("SELECT 1")
+            with self._conn() as conn:
+                conn.execute("SELECT 1")
             return True
         except Exception:
             return False
