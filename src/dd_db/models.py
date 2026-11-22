@@ -18,6 +18,13 @@ class ColumnInfo(BaseModel):
     comment: Optional[str] = None
 
 
+class ForeignKeyInfo(BaseModel):
+    """A foreign key: ``columns`` of this table reference ``ref_columns`` of ``ref_table``."""
+    columns: List[str]
+    ref_table: str
+    ref_columns: List[str] = Field(default_factory=list)   # empty when the key refers to the target's primary key
+
+
 class TableSchema(BaseModel):
     """Schema metadata for a database table."""
     table_name: str
@@ -25,6 +32,7 @@ class TableSchema(BaseModel):
     columns: List[ColumnInfo] = Field(default_factory=list)
     row_count: Optional[int] = None
     comment: Optional[str] = None
+    foreign_keys: List[ForeignKeyInfo] = Field(default_factory=list)
 
     @property
     def full_name(self) -> str:

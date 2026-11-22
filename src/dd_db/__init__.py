@@ -40,10 +40,10 @@ Models
 - :class:`ConnectionInfo`— human-readable connection summary (no passwords)
 """
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 from dd_db.base import BaseDB
-from dd_db.models import ColumnInfo, ConnectionInfo, QueryResult, TableSchema
+from dd_db.models import ColumnInfo, ConnectionInfo, ForeignKeyInfo, QueryResult, TableSchema
 from dd_db.adapters.sqlite import SQLiteDB
 from dd_db.adapters.duckdb import DuckDB
 from dd_db.adapters.postgres import PostgresDB
@@ -60,6 +60,7 @@ __all__ = [
     "BaseDB",
     # Models
     "ColumnInfo",
+    "ForeignKeyInfo",
     "ConnectionInfo",
     "QueryResult",
     "TableSchema",

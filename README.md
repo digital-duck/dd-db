@@ -84,14 +84,25 @@ with SQLiteDB("mydb.sqlite") as db:
 # connection closed automatically
 ```
 
+### Read-only (SQLite, 0.1.3)
+
+```python
+db = SQLiteDB("warehouse.sqlite", read_only=True)   # mode=ro + PRAGMA query_only
+db.run_query("SELECT COUNT(*) FROM orders")          # fine
+db.run_query("DELETE FROM orders")                   # sqlite3.OperationalError: nothing can write
+```
+
+Use it whenever the SQL comes from a user or a model. The file must exist. `DuckDB(read_only=True)` does the same for DuckDB.
+
 ### Pydantic models
 
 ```python
-from dd_db import TableSchema, ColumnInfo, QueryResult, ConnectionInfo
+from dd_db import TableSchema, ColumnInfo, ForeignKeyInfo, QueryResult, ConnectionInfo
 ```
 
 - **`ColumnInfo`** — `name`, `data_type`, `nullable`, `default`, `primary_key`
-- **`TableSchema`** — `table_name`, `schema_name`, `columns`, `row_count`, `full_name`
+- **`TableSchema`** — `table_name`, `schema_name`, `columns`, `row_count`, `foreign_keys`, `full_name`
+- **`ForeignKeyInfo`** — `columns`, `ref_table`, `ref_columns` (empty when the key refers to the target's primary key; filled by SQLite, empty for other adapters so far)
 - **`QueryResult`** — `sql`, `rows_returned`, `columns`, `execution_time_ms`, `success`, `error`
 - **`ConnectionInfo`** — `adapter`, `host`, `port`, `database`, `username`
 

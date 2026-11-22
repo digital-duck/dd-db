@@ -256,3 +256,66 @@ def test_in_memory_single_call():
     # Each call gets a fresh empty DB, so DDL + query must be one call
     # For multi-step workflows use a file-based DB
     assert db.test_connection() is True
+
+
+# ------------------------------------------------------------------ #
+# read_only (0.1.3)                                                     #
+# ------------------------------------------------------------------ #
+
+def test_read_only_reads(db):
+    ro = SQLiteDB(db.database, read_only=True)
+    assert len(ro.run_query("SELECT * FROM employees")) == 3
+    assert ro.list_tables() == ["employees"]
+    assert ro.connection_info().extra == {"read_only": True}
+
+
+@pytest.mark.parametrize("sql", [
+    "INSERT INTO employees VALUES (9, 'Eve', 'Sales', 1)",
+    "DELETE FROM employees",
+    "DROP TABLE employees",
+    "CREATE TABLE t (x INT)",
+])
+def test_read_only_refuses_writes(db, sql):
+    import sqlite3
+    ro = SQLiteDB(db.database, read_only=True)
+    with pytest.raises(sqlite3.OperationalError):
+        ro.run_query(sql)
+    assert len(db.run_query("SELECT * FROM employees")) == 3
+
+
+def test_read_only_needs_an_existing_file(tmp_path):
+    import sqlite3
+    ro = SQLiteDB(str(tmp_path / "missing.db"), read_only=True)
+    with pytest.raises(sqlite3.OperationalError):
+        ro.list_tables()
+    assert not (tmp_path / "missing.db").exists()
+
+
+def test_default_is_read_write(db):
+    assert db.read_only is False
+    db.run_query("INSERT INTO employees VALUES (4, 'Dan', 'Ops', 1)")
+    assert len(db.run_query("SELECT * FROM employees")) == 4
+
+
+# ------------------------------------------------------------------ #
+# foreign keys and quoting (0.1.3)                                      #
+# ------------------------------------------------------------------ #
+
+def test_foreign_keys(tmp_path):
+    db = SQLiteDB(str(tmp_path / "fk.db"))
+    db.run_query("CREATE TABLE dept (id INTEGER PRIMARY KEY, a INT, b INT, UNIQUE (a, b))")
+    db.run_query("""CREATE TABLE emp (id INTEGER PRIMARY KEY, dept_id INT REFERENCES dept(id),
+                    boss INT REFERENCES emp, x INT, y INT, FOREIGN KEY (x, y) REFERENCES dept(a, b))""")
+    fks = {tuple(f.columns): f for f in db.get_schema("emp").foreign_keys}
+    assert (fks[("dept_id",)].ref_table, fks[("dept_id",)].ref_columns) == ("dept", ["id"])
+    assert (fks[("boss",)].ref_table, fks[("boss",)].ref_columns) == ("emp", [])     # the target's primary key
+    assert fks[("x", "y")].ref_columns == ["a", "b"]
+    assert db.get_schema("dept").foreign_keys == []
+
+
+def test_schema_of_an_awkward_table_name(tmp_path):
+    db = SQLiteDB(str(tmp_path / "q.db"))
+    db.run_query('CREATE TABLE "order items" (id INT, "my col" TEXT)')
+    s = db.get_schema("order items")
+    assert [c.name for c in s.columns] == ["id", "my col"]
+    assert s.row_count == 0

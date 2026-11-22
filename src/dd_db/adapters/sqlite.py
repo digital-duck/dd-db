@@ -24,12 +24,18 @@ Example::
 """
 
 import sqlite3
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
 from dd_db.base import BaseDB
-from dd_db.models import ColumnInfo, ConnectionInfo, TableSchema
+from dd_db.models import ColumnInfo, ConnectionInfo, ForeignKeyInfo, TableSchema
+
+
+def _quote(name: str) -> str:
+    """A SQLite identifier, double-quoted."""
+    return '"' + name.replace('"', '""') + '"'
 
 
 class _SQLiteConn:
@@ -40,13 +46,21 @@ class _SQLiteConn:
     shared across worker threads (e.g. in Streamlit).
     """
 
-    def __init__(self, database: str, timeout: float) -> None:
+    def __init__(self, database: str, timeout: float, read_only: bool = False) -> None:
         self.database = database
         self.timeout = timeout
+        self.read_only = read_only
         self.conn: Optional[sqlite3.Connection] = None
 
     def __enter__(self) -> sqlite3.Connection:
-        self.conn = sqlite3.connect(self.database, timeout=self.timeout)
+        if self.read_only and self.database != ":memory:":
+            # mode=ro: the file is opened read-only (and must exist); query_only refuses writes on top of that
+            uri = Path(self.database).resolve().as_uri() + "?mode=ro"
+            self.conn = sqlite3.connect(uri, timeout=self.timeout, uri=True)
+        else:
+            self.conn = sqlite3.connect(self.database, timeout=self.timeout)
+        if self.read_only:
+            self.conn.execute("PRAGMA query_only = ON")
         self.conn.row_factory = sqlite3.Row
         return self.conn
 
@@ -68,11 +82,14 @@ class SQLiteDB(BaseDB):
         database: Path to the ``.db`` file, or ``":memory:"`` for an
                   in-memory database (destroyed when the connection closes).
         timeout:  Busy-timeout in seconds (default 5).
+        read_only: Open the file read-only (``mode=ro``) with ``PRAGMA query_only``,
+                  so no statement can change it (default ``False``). The file must exist.
     """
 
-    def __init__(self, database: str = ":memory:", timeout: float = 5.0) -> None:
+    def __init__(self, database: str = ":memory:", timeout: float = 5.0, read_only: bool = False) -> None:
         self.database = database
         self.timeout = timeout
+        self.read_only = read_only
 
     # ------------------------------------------------------------------ #
     # Internal helper                                                       #
@@ -80,7 +97,7 @@ class SQLiteDB(BaseDB):
 
     def _conn(self) -> _SQLiteConn:
         """Return a context manager for a fresh connection."""
-        return _SQLiteConn(self.database, self.timeout)
+        return _SQLiteConn(self.database, self.timeout, self.read_only)
 
     # ------------------------------------------------------------------ #
     # BaseDB interface                                                      #
@@ -129,7 +146,7 @@ class SQLiteDB(BaseDB):
         schema: Optional[str] = None,
     ) -> TableSchema:
         with self._conn() as conn:
-            cursor = conn.execute(f"PRAGMA table_info({table_name})")
+            cursor = conn.execute(f"PRAGMA table_info({_quote(table_name)})")
             rows = cursor.fetchall()
             if not rows:
                 raise ValueError(f"Table '{table_name}' not found.")
@@ -145,17 +162,30 @@ class SQLiteDB(BaseDB):
             ]
             try:
                 count_row = conn.execute(
-                    f"SELECT COUNT(*) FROM {table_name}"
+                    f"SELECT COUNT(*) FROM {_quote(table_name)}"
                 ).fetchone()
                 row_count = count_row[0] if count_row else None
             except Exception:
                 row_count = None
+            grouped: Dict[int, list] = {}
+            for r in conn.execute(f"PRAGMA foreign_key_list({_quote(table_name)})").fetchall():
+                grouped.setdefault(r["id"], []).append(r)
+            foreign_keys = []
+            for rows_ in grouped.values():
+                rows_.sort(key=lambda r: r["seq"])
+                refs = [r["to"] for r in rows_]
+                foreign_keys.append(ForeignKeyInfo(
+                    columns=[r["from"] for r in rows_],
+                    ref_table=rows_[0]["table"],
+                    ref_columns=[] if any(c is None for c in refs) else refs,
+                ))
 
         return TableSchema(
             table_name=table_name,
             schema_name=None,
             columns=columns,
             row_count=row_count,
+            foreign_keys=foreign_keys,
         )
 
     def test_connection(self) -> bool:
@@ -170,4 +200,5 @@ class SQLiteDB(BaseDB):
         return ConnectionInfo(
             adapter="SQLite",
             database=self.database,
+            extra={"read_only": True} if self.read_only else {},
         )
