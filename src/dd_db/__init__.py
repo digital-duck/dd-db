@@ -38,12 +38,14 @@ Models
 - :class:`ColumnInfo`    — single column metadata
 - :class:`QueryResult`   — query execution metadata (timing, row count)
 - :class:`ConnectionInfo`— human-readable connection summary (no passwords)
+- :class:`SelectResult`  — what :meth:`BaseDB.run_select` returns (rows, truncated)
+- :class:`QueryLimitExceeded` — a bounded query stopped by its time or disk limit
 """
 
-__version__ = "0.1.2"
+__version__ = "0.1.4"
 
-from dd_db.base import BaseDB
-from dd_db.models import ColumnInfo, ConnectionInfo, QueryResult, TableSchema
+from dd_db.base import BaseDB, QueryLimitExceeded, SelectResult, free_bytes
+from dd_db.models import ColumnInfo, ConnectionInfo, ForeignKeyInfo, QueryResult, TableSchema
 from dd_db.adapters.sqlite import SQLiteDB
 from dd_db.adapters.duckdb import DuckDB
 from dd_db.adapters.postgres import PostgresDB
@@ -58,8 +60,12 @@ __all__ = [
     "__version__",
     # Base
     "BaseDB",
+    "QueryLimitExceeded",
+    "SelectResult",
+    "free_bytes",
     # Models
     "ColumnInfo",
+    "ForeignKeyInfo",
     "ConnectionInfo",
     "QueryResult",
     "TableSchema",

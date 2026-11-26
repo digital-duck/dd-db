@@ -21,11 +21,13 @@ Example::
     db = DuckDB("/path/to/analytics.duckdb")
 """
 
+import threading
+import time
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from dd_db.base import BaseDB
+from dd_db.base import BaseDB, QueryLimitExceeded, SelectResult, free_bytes
 from dd_db.models import ColumnInfo, ConnectionInfo, TableSchema
 
 
@@ -87,6 +89,65 @@ class DuckDB(BaseDB):
             fetched = result.fetchall()
             affected = fetched[0][0] if fetched else 0
             return pd.DataFrame({"rows_affected": [affected]})
+
+    def run_select(
+        self,
+        sql: str,
+        params: Optional[Dict[str, Any]] = None,
+        *,
+        max_rows: int,
+        timeout_s: Optional[float] = None,
+        min_free_bytes: Optional[int] = None,
+    ) -> SelectResult:
+        """A query with limits (see :meth:`BaseDB.run_select`). The query is wrapped in ``LIMIT max_rows + 1``, so DuckDB
+        never materialises more; a watchdog thread interrupts it on a timeout or when free space in DuckDB's
+        ``temp_directory`` runs low. *sql* must be a single query (SELECT or WITH ... SELECT)."""
+        conn = self._ensure_connected()
+        max_rows = max(0, int(max_rows))
+        temp_dir = conn.execute("SELECT current_setting('temp_directory')").fetchone()[0] or "."
+
+        def low_disk() -> Optional[str]:
+            if min_free_bytes is None:
+                return None
+            free = free_bytes(temp_dir)
+            if free < min_free_bytes:
+                return (f"query stopped: only {free / 2**30:.2f} GiB free in {temp_dir}, where DuckDB writes temporary "
+                        f"files (the limit is {min_free_bytes / 2**30:.2f} GiB)")
+            return None
+
+        why = low_disk()
+        if why:
+            raise QueryLimitExceeded("disk", why)
+        stop: Dict[str, Any] = {"kind": None, "why": ""}
+        done = threading.Event()
+        t0 = time.monotonic()
+
+        def watchdog() -> None:
+            while not done.wait(0.1):
+                if timeout_s is not None and time.monotonic() - t0 > timeout_s:
+                    stop.update(kind="timeout", why=f"query stopped after {timeout_s:g} s (its time limit)")
+                elif (msg := low_disk()):
+                    stop.update(kind="disk", why=msg)
+                else:
+                    continue
+                conn.interrupt()
+                return
+
+        watcher = threading.Thread(target=watchdog, daemon=True)
+        watcher.start()
+        bounded = f"SELECT * FROM ({sql.strip().rstrip(';')}) AS dd_db_bounded LIMIT {max_rows + 1}"
+        try:
+            df = (conn.execute(bounded, params) if params else conn.execute(bounded)).df()
+        except Exception:
+            if stop["kind"]:
+                raise QueryLimitExceeded(stop["kind"], stop["why"]) from None
+            raise
+        finally:
+            done.set()
+            watcher.join()
+        truncated = len(df) > max_rows
+        return SelectResult(rows=df.head(max_rows), truncated=truncated,
+                            elapsed_ms=round((time.monotonic() - t0) * 1000, 2))
 
     def list_tables(self, schema: Optional[str] = None) -> List[str]:
         conn = self._ensure_connected()
