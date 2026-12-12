@@ -94,6 +94,21 @@ db.run_query("DELETE FROM orders")                   # sqlite3.OperationalError:
 
 Use it whenever the SQL comes from a user or a model. The file must exist. `DuckDB(read_only=True)` does the same for DuckDB.
 
+### Bounded queries (SQLite, 0.1.4)
+
+```python
+from dd_db import QueryLimitExceeded
+try:
+    res = db.run_select(sql, max_rows=20, timeout_s=30, min_free_bytes=2**30)
+    res.rows, res.truncated        # at most 20 rows; truncated: there were more
+except QueryLimitExceeded as e:
+    e.kind                         # "timeout" or "disk"; str(e) says why
+```
+
+For SQL you did not write (with `read_only=True`). SQLite fetches only `max_rows` rows and stops the query past the time
+limit or when free space where it writes temporary files (`$SQLITE_TMPDIR`, `$TMPDIR`, `/var/tmp`, `/tmp`) drops below
+`min_free_bytes`. Other adapters bound the rows only, and refuse `timeout_s` / `min_free_bytes` with `NotImplementedError`.
+
 ### Pydantic models
 
 ```python

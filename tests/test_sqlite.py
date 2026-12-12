@@ -319,3 +319,83 @@ def test_schema_of_an_awkward_table_name(tmp_path):
     s = db.get_schema("order items")
     assert [c.name for c in s.columns] == ["id", "my col"]
     assert s.row_count == 0
+
+
+# ── run_select: bounded queries ─────────────────────────────────────────────────
+
+import time as _time
+
+from dd_db import QueryLimitExceeded, SelectResult
+from dd_db.adapters import sqlite as _sqlite_mod
+
+_COUNT_TO = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {n}) SELECT x FROM c"
+_ENDLESS = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x > 0) SELECT COUNT(*) FROM c"
+
+
+def test_run_select_fetches_at_most_max_rows(tmp_path):
+    db = SQLiteDB(str(tmp_path / "s.db"))
+    r = db.run_select(_COUNT_TO.format(n=5000), max_rows=3)
+    assert isinstance(r, SelectResult) and r.truncated
+    assert r.rows["x"].tolist() == [1, 2, 3]
+
+
+def test_run_select_not_truncated_when_it_fits(tmp_path):
+    db = SQLiteDB(str(tmp_path / "s.db"))
+    r = db.run_select(_COUNT_TO.format(n=3), max_rows=3)
+    assert not r.truncated and r.rows["x"].tolist() == [1, 2, 3]
+
+
+def test_run_select_keeps_columns_of_an_empty_result(db):
+    r = db.run_select("SELECT id, name FROM employees WHERE id < 0", max_rows=10)
+    assert list(r.rows.columns) == ["id", "name"] and r.rows.empty and not r.truncated
+
+
+def test_run_select_keeps_duplicate_column_names(tmp_path):
+    db = SQLiteDB(str(tmp_path / "s.db"))
+    r = db.run_select("SELECT 1 AS a, 2 AS a", max_rows=1)
+    assert list(r.rows.columns) == ["a", "a"] and r.rows.iloc[0].tolist() == [1, 2]
+
+
+def test_run_select_stops_at_the_time_limit(tmp_path):
+    db = SQLiteDB(str(tmp_path / "s.db"))
+    t0 = _time.monotonic()
+    with pytest.raises(QueryLimitExceeded) as e:
+        db.run_select(_ENDLESS, max_rows=1, timeout_s=0.3)
+    assert e.value.kind == "timeout" and "0.3 s" in str(e.value)
+    assert _time.monotonic() - t0 < 3
+
+
+def test_run_select_stops_when_disk_is_low(tmp_path):
+    db = SQLiteDB(str(tmp_path / "s.db"))
+    with pytest.raises(QueryLimitExceeded) as e:
+        db.run_select("SELECT 1", max_rows=1, min_free_bytes=2**62)
+    assert e.value.kind == "disk" and "GiB free" in str(e.value)
+
+
+def test_run_select_reports_the_databases_own_errors(tmp_path):
+    db = SQLiteDB(str(tmp_path / "s.db"))
+    with pytest.raises(sqlite3_error()):
+        db.run_select("SELECT * FROM missing", max_rows=1, timeout_s=5)
+
+
+def sqlite3_error():
+    import sqlite3
+    return sqlite3.OperationalError
+
+
+def test_temp_dir_follows_sqlite_tmpdir(tmp_path, monkeypatch):
+    monkeypatch.setenv("SQLITE_TMPDIR", str(tmp_path))
+    assert _sqlite_mod.temp_dir() == str(tmp_path)
+
+
+def test_the_default_run_select_refuses_limits_it_cannot_enforce():
+    from dd_db import BaseDB
+
+    class Plain(SQLiteDB):
+        run_select = BaseDB.run_select
+
+    db = Plain(":memory:")
+    r = db.run_select("SELECT 1 AS x UNION ALL SELECT 2", max_rows=1)
+    assert r.truncated and r.rows["x"].tolist() == [1]
+    with pytest.raises(NotImplementedError):
+        db.run_select("SELECT 1", max_rows=1, timeout_s=1)

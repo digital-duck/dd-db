@@ -23,19 +23,43 @@ Example::
         df = db.run_query("SELECT * FROM t")
 """
 
+import os
+import shutil
 import sqlite3
+import sys
+import tempfile
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
 from dd_db.base import BaseDB
-from dd_db.models import ColumnInfo, ConnectionInfo, ForeignKeyInfo, TableSchema
+from dd_db.models import ColumnInfo, ConnectionInfo, ForeignKeyInfo, QueryLimitExceeded, SelectResult, TableSchema
 
 
 def _quote(name: str) -> str:
     """A SQLite identifier, double-quoted."""
     return '"' + name.replace('"', '""') + '"'
+
+
+_PROGRESS_OPS = 1000      # SQLite VM instructions between two limit checks
+_DISK_EVERY_S = 0.1       # free space is looked up at most this often
+
+
+def temp_dir() -> str:
+    """The folder SQLite writes temporary files to (sorts, temp b-trees): the first usable of $SQLITE_TMPDIR,
+    $TMPDIR, /var/tmp, /usr/tmp, /tmp, ``.`` on Unix, as SQLite itself picks it."""
+    if sys.platform == "win32":
+        return tempfile.gettempdir()
+    for d in (os.environ.get("SQLITE_TMPDIR"), os.environ.get("TMPDIR"), "/var/tmp", "/usr/tmp", "/tmp"):
+        if d and os.path.isdir(d) and os.access(d, os.W_OK | os.X_OK):
+            return d
+    return "."
+
+
+def _gib(n: float) -> str:
+    return f"{n / 2**30:.1f} GiB"
 
 
 class _SQLiteConn:
@@ -132,6 +156,65 @@ class SQLiteDB(BaseDB):
                     return pd.DataFrame({"rows_affected": [cursor.rowcount]})
             finally:
                 cursor.close()
+
+    def run_select(
+        self,
+        sql: str,
+        params: Optional[Dict[str, Any]] = None,
+        *,
+        max_rows: int,
+        timeout_s: Optional[float] = None,
+        min_free_bytes: Optional[int] = None,
+    ) -> SelectResult:
+        """Run a SELECT fetching at most *max_rows* rows (one more is read to set ``truncated``).
+
+        A progress handler stops the query once it runs past *timeout_s* seconds, or once free space in
+        :func:`temp_dir` falls below *min_free_bytes*; either raises :class:`QueryLimitExceeded`. Nothing is
+        committed. Open the database with ``read_only=True`` to be sure the SQL cannot change it.
+        """
+        if max_rows < 0:
+            raise ValueError("max_rows must be >= 0")
+        tmp = temp_dir() if min_free_bytes is not None else None
+        deadline = time.monotonic() + timeout_s if timeout_s is not None else None
+        stopped: List[QueryLimitExceeded] = []
+        next_disk = 0.0
+
+        def over_limit() -> int:
+            nonlocal next_disk
+            now = time.monotonic()
+            if deadline is not None and now > deadline:
+                stopped.append(QueryLimitExceeded("timeout", f"query stopped after {timeout_s:g} s (its time limit)"))
+                return 1
+            if tmp is not None and now >= next_disk:
+                next_disk = now + _DISK_EVERY_S
+                free = shutil.disk_usage(tmp).free
+                if free < min_free_bytes:
+                    stopped.append(QueryLimitExceeded(
+                        "disk",
+                        f"query stopped: {_gib(free)} free in {tmp} (where SQLite writes temporary files), "
+                        f"less than the {_gib(min_free_bytes)} it must leave free",
+                    ))
+                    return 1
+            return 0
+
+        if over_limit():
+            raise stopped[0]
+        with self._conn() as conn:
+            conn.set_progress_handler(over_limit, _PROGRESS_OPS)
+            cursor = conn.cursor()
+            try:
+                cursor.execute(sql, params or {})
+                rows = cursor.fetchmany(max_rows + 1)
+                cols = [d[0] for d in cursor.description] if cursor.description else []
+            except sqlite3.OperationalError:
+                if stopped:
+                    raise stopped[0] from None
+                raise
+            finally:
+                cursor.close()
+                conn.set_progress_handler(None, 0)
+        truncated = len(rows) > max_rows
+        return SelectResult(rows=pd.DataFrame([tuple(r) for r in rows[:max_rows]], columns=cols), truncated=truncated)
 
     def list_tables(self, schema: Optional[str] = None) -> List[str]:
         with self._conn() as conn:
