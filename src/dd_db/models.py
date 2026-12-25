@@ -4,7 +4,10 @@ Pydantic data models for dd-db.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
+
+import pandas as pd
 from pydantic import BaseModel, Field
 
 
@@ -72,3 +75,26 @@ class ConnectionInfo(BaseModel):
         if self.username:
             parts.append(f"user={self.username}")
         return " | ".join(parts)
+
+
+@dataclass
+class SelectResult:
+    """The rows of a bounded SELECT (:meth:`BaseDB.run_select`): at most ``max_rows`` of them.
+
+    ``truncated`` is True when the query had more rows than were fetched.
+    """
+    rows: pd.DataFrame
+    truncated: bool = False
+
+
+class QueryLimitExceeded(Exception):
+    """A query stopped by one of :meth:`BaseDB.run_select`'s limits.
+
+    ``kind`` is ``"timeout"`` (it ran past ``timeout_s``) or ``"disk"`` (free space where the database writes
+    temporary files fell below ``min_free_bytes``); ``str(e)`` says which, in words.
+    """
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.message = message

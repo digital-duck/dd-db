@@ -112,14 +112,40 @@ with SQLiteDB("mydb.sqlite") as db:
 # connection closed automatically
 ```
 
+### Read-only (SQLite, 0.1.3)
+
+```python
+db = SQLiteDB("warehouse.sqlite", read_only=True)   # mode=ro + PRAGMA query_only
+db.run_query("SELECT COUNT(*) FROM orders")          # fine
+db.run_query("DELETE FROM orders")                   # sqlite3.OperationalError: nothing can write
+```
+
+Use it whenever the SQL comes from a user or a model. The file must exist. `DuckDB(read_only=True)` does the same for DuckDB.
+
+### Bounded queries (SQLite, 0.1.4)
+
+```python
+from dd_db import QueryLimitExceeded
+try:
+    res = db.run_select(sql, max_rows=20, timeout_s=30, min_free_bytes=2**30)
+    res.rows, res.truncated        # at most 20 rows; truncated: there were more
+except QueryLimitExceeded as e:
+    e.kind                         # "timeout" or "disk"; str(e) says why
+```
+
+For SQL you did not write (with `read_only=True`). SQLite fetches only `max_rows` rows and stops the query past the time
+limit or when free space where it writes temporary files (`$SQLITE_TMPDIR`, `$TMPDIR`, `/var/tmp`, `/tmp`) drops below
+`min_free_bytes`. Other adapters bound the rows only, and refuse `timeout_s` / `min_free_bytes` with `NotImplementedError`.
+
 ### Pydantic models
 
 ```python
-from dd_db import TableSchema, ColumnInfo, QueryResult, ConnectionInfo
+from dd_db import TableSchema, ColumnInfo, ForeignKeyInfo, QueryResult, ConnectionInfo
 ```
 
 - **`ColumnInfo`** — `name`, `data_type`, `nullable`, `default`, `primary_key`
-- **`TableSchema`** — `table_name`, `schema_name`, `columns`, `row_count`, `full_name`
+- **`TableSchema`** — `table_name`, `schema_name`, `columns`, `row_count`, `foreign_keys`, `full_name`
+- **`ForeignKeyInfo`** — `columns`, `ref_table`, `ref_columns` (empty when the key refers to the target's primary key; filled by SQLite, empty for other adapters so far)
 - **`QueryResult`** — `sql`, `rows_returned`, `columns`, `execution_time_ms`, `success`, `error`
 - **`ConnectionInfo`** — `adapter`, `host`, `port`, `database`, `username`
 

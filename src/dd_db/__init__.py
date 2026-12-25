@@ -37,6 +37,8 @@ Models
 - :class:`TableSchema`   — table metadata with column list
 - :class:`ColumnInfo`    — single column metadata
 - :class:`QueryResult`   — query execution metadata (timing, row count)
+- :class:`SelectResult`  — rows of a bounded SELECT (:meth:`BaseDB.run_select`)
+- :class:`QueryLimitExceeded` — a query stopped by run_select's time or disk limit
 - :class:`ConnectionInfo`— human-readable connection summary (no passwords)
 - :class:`SelectResult`  — what :meth:`BaseDB.run_select` returns (rows, truncated)
 - :class:`QueryLimitExceeded` — a bounded query stopped by its time or disk limit
@@ -44,8 +46,15 @@ Models
 
 __version__ = "0.1.4"
 
+<<<<<<< HEAD
 from dd_db.base import BaseDB, QueryLimitExceeded, SelectResult, free_bytes
 from dd_db.models import ColumnInfo, ConnectionInfo, ForeignKeyInfo, QueryResult, TableSchema
+=======
+from dd_db.base import BaseDB
+from dd_db.models import (
+    ColumnInfo, ConnectionInfo, ForeignKeyInfo, QueryLimitExceeded, QueryResult, SelectResult, TableSchema,
+)
+>>>>>>> 3c403094bba93cfb6d66c670cb552a880b2588ff
 from dd_db.adapters.sqlite import SQLiteDB
 from dd_db.adapters.duckdb import DuckDB
 from dd_db.adapters.postgres import PostgresDB
@@ -68,6 +77,8 @@ __all__ = [
     "ForeignKeyInfo",
     "ConnectionInfo",
     "QueryResult",
+    "SelectResult",
+    "QueryLimitExceeded",
     "TableSchema",
     # Adapters
     "SQLiteDB",

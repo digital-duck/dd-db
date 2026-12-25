@@ -20,7 +20,7 @@ from typing import Dict, List, Optional, Any
 
 import pandas as pd
 
-from .models import ColumnInfo, ConnectionInfo, QueryResult, TableSchema
+from .models import ColumnInfo, ConnectionInfo, QueryResult, SelectResult, TableSchema
 
 
 class QueryLimitExceeded(RuntimeError):
@@ -209,6 +209,7 @@ class BaseDB(ABC):
         min_free_bytes: Optional[int] = None,
     ) -> SelectResult:
         """
+<<<<<<< HEAD
         Run a query that may be expensive (one written by a model, or by someone else) with limits.
 
         - at most ``max_rows`` rows are fetched; ``truncated`` says whether more were left unread,
@@ -221,6 +222,25 @@ class BaseDB(ABC):
         implement this method, so a caller never believes a query was bounded when it was not.
         """
         raise NotImplementedError(f"{type(self).__name__} does not support bounded queries (run_select) yet")
+=======
+        Run a SELECT under limits, for SQL you did not write (a model's, a user's).
+
+        Returns at most *max_rows* rows (``truncated`` says whether there were more). An adapter that can stop
+        a running query also honours *timeout_s* (seconds) and *min_free_bytes* (free space that must remain
+        where the database writes temporary files), raising :class:`QueryLimitExceeded` when one is crossed.
+
+        This default fetches the whole result through :meth:`run_query` and keeps the first *max_rows*, so it
+        does not bound memory, and it refuses a time or disk limit rather than ignore it. SQLiteDB overrides it.
+        """
+        if max_rows < 0:
+            raise ValueError("max_rows must be >= 0")
+        if timeout_s is not None or min_free_bytes is not None:
+            raise NotImplementedError(
+                f"{type(self).__name__}.run_select cannot enforce timeout_s or min_free_bytes yet"
+            )
+        df = self.run_query(sql, params)
+        return SelectResult(rows=df.head(max_rows).reset_index(drop=True), truncated=len(df) > max_rows)
+>>>>>>> 3c403094bba93cfb6d66c670cb552a880b2588ff
 
     def describe(self, table_name: str, schema: Optional[str] = None) -> pd.DataFrame:
         """
