@@ -21,14 +21,24 @@ Example::
     db = DuckDB("/path/to/analytics.duckdb")
 """
 
+import os
+import shutil
 import threading
 import time
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from dd_db.base import BaseDB, QueryLimitExceeded, SelectResult, free_bytes
-from dd_db.models import ColumnInfo, ConnectionInfo, TableSchema
+from dd_db.base import BaseDB
+from dd_db.models import ColumnInfo, ConnectionInfo, QueryLimitExceeded, SelectResult, TableSchema
+
+
+def _existing_dir(path: str) -> str:
+    """*path*, or its nearest existing parent folder (a DuckDB temp_directory may not exist yet)."""
+    p = os.path.abspath(path)
+    while not os.path.exists(p) and os.path.dirname(p) != p:
+        p = os.path.dirname(p)
+    return p
 
 
 class DuckDB(BaseDB):
@@ -109,7 +119,7 @@ class DuckDB(BaseDB):
         def low_disk() -> Optional[str]:
             if min_free_bytes is None:
                 return None
-            free = free_bytes(temp_dir)
+            free = shutil.disk_usage(_existing_dir(temp_dir)).free
             if free < min_free_bytes:
                 return (f"query stopped: only {free / 2**30:.2f} GiB free in {temp_dir}, where DuckDB writes temporary "
                         f"files (the limit is {min_free_bytes / 2**30:.2f} GiB)")
@@ -146,8 +156,7 @@ class DuckDB(BaseDB):
             done.set()
             watcher.join()
         truncated = len(df) > max_rows
-        return SelectResult(rows=df.head(max_rows), truncated=truncated,
-                            elapsed_ms=round((time.monotonic() - t0) * 1000, 2))
+        return SelectResult(rows=df.head(max_rows), truncated=truncated)
 
     def list_tables(self, schema: Optional[str] = None) -> List[str]:
         conn = self._ensure_connected()

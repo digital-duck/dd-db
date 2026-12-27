@@ -11,50 +11,13 @@ Design goals vs. vanna's SqlRunner:
 
 from __future__ import annotations
 
-import os
-import shutil
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from typing import Dict, List, Optional, Any
 
 import pandas as pd
 
 from .models import ColumnInfo, ConnectionInfo, QueryResult, SelectResult, TableSchema
-
-
-class QueryLimitExceeded(RuntimeError):
-    """A bounded query (:meth:`BaseDB.run_select`) was stopped by one of its limits.
-
-    ``kind`` is ``"timeout"`` (it ran longer than ``timeout_s``) or ``"disk"`` (free space where the
-    database writes its temporary files fell below ``min_free_bytes``).
-    """
-
-    def __init__(self, kind: str, message: str) -> None:
-        super().__init__(message)
-        self.kind = kind
-
-
-@dataclass
-class SelectResult:
-    """What :meth:`BaseDB.run_select` returns: at most ``max_rows`` rows, and whether more were left unread."""
-    rows: pd.DataFrame
-    truncated: bool
-    elapsed_ms: float
-
-
-def free_bytes(path: str) -> int:
-    """Free space, in bytes, on the file system holding *path* (its nearest existing folder).
-
-    The same number ``df`` prints as "Avail": ``statvfs`` blocks available to an unprivileged user.
-    """
-    p = os.path.abspath(path)
-    while not os.path.exists(p):
-        parent = os.path.dirname(p)
-        if parent == p:
-            break
-        p = parent
-    return shutil.disk_usage(p).free
 
 
 class BaseDB(ABC):
@@ -209,20 +172,6 @@ class BaseDB(ABC):
         min_free_bytes: Optional[int] = None,
     ) -> SelectResult:
         """
-<<<<<<< HEAD
-        Run a query that may be expensive (one written by a model, or by someone else) with limits.
-
-        - at most ``max_rows`` rows are fetched; ``truncated`` says whether more were left unread,
-          so a query returning millions of rows never fills memory;
-        - the query is stopped after ``timeout_s`` seconds;
-        - the query is stopped when free space where the database spills temporary files
-          (sorts, materialised subqueries) falls below ``min_free_bytes``.
-
-        A stopped query raises :class:`QueryLimitExceeded`. Adapters that cannot enforce the limits do not
-        implement this method, so a caller never believes a query was bounded when it was not.
-        """
-        raise NotImplementedError(f"{type(self).__name__} does not support bounded queries (run_select) yet")
-=======
         Run a SELECT under limits, for SQL you did not write (a model's, a user's).
 
         Returns at most *max_rows* rows (``truncated`` says whether there were more). An adapter that can stop
@@ -240,7 +189,6 @@ class BaseDB(ABC):
             )
         df = self.run_query(sql, params)
         return SelectResult(rows=df.head(max_rows).reset_index(drop=True), truncated=len(df) > max_rows)
->>>>>>> 3c403094bba93cfb6d66c670cb552a880b2588ff
 
     def describe(self, table_name: str, schema: Optional[str] = None) -> pd.DataFrame:
         """

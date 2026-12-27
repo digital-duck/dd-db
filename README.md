@@ -77,33 +77,6 @@ with SQLiteDB(":memory:") as db:
 | `connect()` | `None` | Open connection |
 | `disconnect()` | `None` | Close connection |
 
-### Bounded queries: `run_select`
-
-For SQL you did not write yourself (a model's, a user's, a semantic model's expressions), `run_query` is unsafe: it reads
-every row into memory and runs for as long as the query does. `run_select` holds the query to limits:
-
-```python
-from dd_db import SQLiteDB, QueryLimitExceeded
-
-db = SQLiteDB("shop.db", read_only=True)
-try:
-    res = db.run_select(sql, max_rows=20, timeout_s=30, min_free_bytes=2**30)
-    res.rows, res.truncated          # at most 20 rows; truncated: more were left unread
-except QueryLimitExceeded as e:
-    e.kind                           # "timeout", or "disk"
-```
-
-- **rows:** at most `max_rows` are fetched, so a result of millions of rows never fills memory.
-- **time:** the query is stopped after `timeout_s`. SQLite checks from inside the query (a progress handler), so even a
-  query that never yields a row, such as `COUNT(*)` over an endless recursive CTE, stops. DuckDB is interrupted by a watchdog.
-- **disk:** the query is stopped when free space where the database writes temporary files (SQLite: `$SQLITE_TMPDIR`,
-  `$TMPDIR`, `/var/tmp`, `/tmp`; DuckDB: its `temp_directory`) falls below `min_free_bytes`. `free_bytes(path)` is the
-  number `df` shows as "Avail".
-
-Other adapters raise `NotImplementedError`, so a caller never believes a query was bounded when it was not.
-
-`SQLiteDB(":memory:")` is one in-memory database per instance, shared by its calls and destroyed by `disconnect()`.
-
 ### Context manager
 
 ```python
@@ -122,7 +95,7 @@ db.run_query("DELETE FROM orders")                   # sqlite3.OperationalError:
 
 Use it whenever the SQL comes from a user or a model. The file must exist. `DuckDB(read_only=True)` does the same for DuckDB.
 
-### Bounded queries (SQLite, 0.1.4)
+### Bounded queries (SQLite, DuckDB; 0.1.4)
 
 ```python
 from dd_db import QueryLimitExceeded
@@ -135,7 +108,7 @@ except QueryLimitExceeded as e:
 
 For SQL you did not write (with `read_only=True`). SQLite fetches only `max_rows` rows and stops the query past the time
 limit or when free space where it writes temporary files (`$SQLITE_TMPDIR`, `$TMPDIR`, `/var/tmp`, `/tmp`) drops below
-`min_free_bytes`. Other adapters bound the rows only, and refuse `timeout_s` / `min_free_bytes` with `NotImplementedError`.
+`min_free_bytes`. DuckDB enforces the same limits (a watchdog interrupts it; disk is checked in its `temp_directory`). Other adapters bound the rows only, and refuse `timeout_s` / `min_free_bytes` with `NotImplementedError`.
 
 ### Pydantic models
 

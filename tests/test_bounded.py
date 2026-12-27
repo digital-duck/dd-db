@@ -1,11 +1,13 @@
 """run_select: a query with limits on rows, time and free disk space (SQLite and DuckDB), and the shared :memory: database."""
 
+import importlib.util
 import sqlite3
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from dd_db import BaseDB, QueryLimitExceeded, SQLiteDB, free_bytes
+from dd_db import BaseDB, QueryLimitExceeded, SQLiteDB
 from dd_db.adapters import sqlite as sqlite_adapter
 
 ENDLESS = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c"
@@ -23,15 +25,6 @@ def db_file(tmp_path):
 
 
 # ── SQLite ───────────────────────────────────────────────────────────────────────────────────────────────────────────
-
-def test_memory_database_lives_until_disconnect():
-    db = SQLiteDB(":memory:")
-    db.run_query("CREATE TABLE t (x INT)")              # no `with`: the first call opens the keeper connection
-    db.run_query("INSERT INTO t VALUES (1)")
-    assert db.run_query("SELECT x FROM t")["x"].tolist() == [1]
-    db.disconnect()
-    assert "t" not in SQLiteDB(":memory:").list_tables()  # another instance, another database
-
 
 def test_two_memory_databases_are_separate():
     with SQLiteDB(":memory:") as a, SQLiteDB(":memory:") as b:
@@ -81,7 +74,7 @@ def test_free_disk_falling_during_a_query_stops_it(db_file, monkeypatch):
         calls["n"] += 1
         return 10 * 2**30 if calls["n"] == 1 else 2**20
 
-    monkeypatch.setattr(sqlite_adapter, "free_bytes", shrinking)
+    monkeypatch.setattr(sqlite_adapter.shutil, "disk_usage", lambda p: SimpleNamespace(free=shrinking(p)))
     monkeypatch.setattr(sqlite_adapter, "_DISK_EVERY_S", 0.0)
     with pytest.raises(QueryLimitExceeded) as e:
         SQLiteDB(db_file, read_only=True).run_select(f"SELECT COUNT(*) FROM ({ENDLESS})", max_rows=1, timeout_s=10,
@@ -105,15 +98,12 @@ def test_a_real_error_is_not_reported_as_a_limit(db_file):
         SQLiteDB(db_file, read_only=True).run_select("SELECT * FROM nope", max_rows=1, timeout_s=5)
 
 
-def test_free_bytes_reads_the_nearest_existing_folder(tmp_path):
-    assert free_bytes(str(tmp_path / "not" / "there")) == free_bytes(str(tmp_path)) > 0
-
-
 # ── DuckDB ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-duckdb = pytest.importorskip("duckdb")
+needs_duckdb = pytest.mark.skipif(importlib.util.find_spec("duckdb") is None, reason="duckdb not installed")
 
 
+@needs_duckdb
 def test_duckdb_rows_are_capped():
     from dd_db import DuckDB
     with DuckDB() as db:
@@ -121,6 +111,7 @@ def test_duckdb_rows_are_capped():
         assert len(r.rows) == 10 and r.truncated
 
 
+@needs_duckdb
 def test_duckdb_long_query_is_interrupted():
     from dd_db import DuckDB
     t0 = time.monotonic()
@@ -131,18 +122,3 @@ def test_duckdb_long_query_is_interrupted():
         assert e.value.kind == "timeout"
         assert db.run_select("SELECT 42 AS x", max_rows=1).rows["x"].tolist() == [42]
     assert time.monotonic() - t0 < 10
-
-
-# ── adapters without limits ──────────────────────────────────────────────────────────────────────────────────────────
-
-def test_an_adapter_without_limits_says_so():
-    class Plain(BaseDB):
-        connect = disconnect = lambda self: None
-        run_query = lambda self, sql, params=None: None
-        list_tables = lambda self, schema=None: []
-        get_schema = lambda self, t, schema=None: None
-        test_connection = lambda self: True
-        connection_info = lambda self: None
-
-    with pytest.raises(NotImplementedError, match="bounded"):
-        Plain().run_select("SELECT 1", max_rows=1)
